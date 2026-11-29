@@ -33,12 +33,18 @@ namespace App
             string stgVillages = $"stg_villages_{sessionSuffix}";
 
             // ====================================================================
-            // STEP 1: CREATE MEMORY-BACKED TEMPORARY STAGING TABLES
+            // STEP 1: CREATE TEMPORARY STAGING TABLES
+            // LIKE copies the secondary indexes too. Staging only needs the primary key
+            // for its joins, so the copied indexes are dropped to avoid maintaining them
+            // on every bulk-loaded row. Index names must match CreateTables.sql.
             // ====================================================================
             using (var cmd = new MySqlCommand($@"
                 CREATE TEMPORARY TABLE {stgAlliances} LIKE `Alliances`;
                 CREATE TEMPORARY TABLE {stgPlayers} LIKE `Players`;
-                CREATE TEMPORARY TABLE {stgVillages} LIKE `Villages`;", connection))
+                CREATE TEMPORARY TABLE {stgVillages} LIKE `Villages`;
+                ALTER TABLE {stgAlliances} DROP INDEX `IX_Alliances_Name`;
+                ALTER TABLE {stgPlayers} DROP INDEX `IX_Players_Name_Active`, DROP INDEX `IX_Players_Alliances_Active`;
+                ALTER TABLE {stgVillages} DROP INDEX `IX_Villages_Players_Active`, DROP INDEX `IX_Villages_Name_Active`, DROP INDEX `IX_Villages_PreviousPlayerId`;", connection))
             {
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -86,104 +92,119 @@ namespace App
 
             // ====================================================================
             // STEP 4: UPSERT INTO MAIN TABLES & AUTO-FLAG MISSING RECORDS
+            // Each statement runs on its own so slow steps show up in the logs and
+            // get their own timeout, all inside the same transaction.
             // ====================================================================
-            string processQueries = $@"
-                -- A. Upsert Alliances (No modifications to deletion rules)
-                INSERT INTO `Alliances` (`Id`, `Name`, `PlayerCount`)
-                SELECT `Id`, `Name`, `PlayerCount` FROM {stgAlliances}
-                ON DUPLICATE KEY UPDATE `Name` = VALUES(`Name`), `PlayerCount` = VALUES(`PlayerCount`);
-
-                UPDATE `Alliances` a
-                LEFT JOIN {stgAlliances} s ON a.`Id` = s.`Id`
-                SET a.`PlayerCount` = 0
-                WHERE s.`Id` IS NULL;
-
-                -- B. Upsert Players (Reset active entities to IsDeleted=0)
-                INSERT INTO `Players` (`Id`, `AllianceId`, `Name`, `Population`, `VillageCount`, `IsDeleted`)
-                SELECT `Id`, `AllianceId`, `Name`, `Population`, `VillageCount`, 0 FROM {stgPlayers}
-                ON DUPLICATE KEY UPDATE `AllianceId` = VALUES(`AllianceId`), `Name` = VALUES(`Name`),
-                                        `Population` = VALUES(`Population`), `VillageCount` = VALUES(`VillageCount`), `IsDeleted` = 0;
-
-                -- C. Auto soft-delete players missing from today's dump file
-                UPDATE `Players` p
-                LEFT JOIN {stgPlayers} s ON p.`Id` = s.`Id`
-                SET p.`IsDeleted` = 1
-                WHERE s.`Id` IS NULL;
-
-                -- D. Upsert Villages with Chieftain (Conquer) Tracking Logic
-                INSERT INTO `Villages` (
-                    `Id`, `MapId`, `PlayerId`, `PreviousPlayerId`, `Name`, `X`, `Y`, `Tribe`,
-                    `Population`, `Region`, `IsCapital`, `IsCity`, `IsHarbor`, `VictoryPoints`, `IsDestroyed`
-                )
-                SELECT
-                    `Id`, `MapId`, `PlayerId`, `PreviousPlayerId`, `Name`, `X`, `Y`, `Tribe`,
-                    `Population`, `Region`, `IsCapital`, `IsCity`, `IsHarbor`, `VictoryPoints`, 0
-                FROM {stgVillages}
-                ON DUPLICATE KEY UPDATE
-                    -- 1. Check if the incoming PlayerId is different from what we already have in the database
-                    `PreviousPlayerId` = IF(`Villages`.`PlayerId` <> VALUES(`PlayerId`), `Villages`.`PlayerId`, `Villages`.`PreviousPlayerId`),
-
-                    -- 2. Update the current owner to the new PlayerId
-                    `PlayerId` = VALUES(`PlayerId`),
-
-                    -- 3. Update the rest of the fields normally
-                    `Name` = VALUES(`Name`),
-                    `Population` = VALUES(`Population`),
-                    `IsCapital` = VALUES(`IsCapital`),
-                    `IsCity` = VALUES(`IsCity`),
-                    `IsHarbor` = VALUES(`IsHarbor`),
-                    `VictoryPoints` = VALUES(`VictoryPoints`),
-                    `IsDestroyed` = 0;
-
-                -- E. Auto soft-delete villages missing from today's dump file
-                UPDATE `Villages` v
-                LEFT JOIN {stgVillages} s ON v.`Id` = s.`Id`
-                SET v.`IsDestroyed` = 1
-                WHERE s.`Id` IS NULL;
-
-                SET @today = CURRENT_DATE();
-                SET @yesterday = DATE_SUB(@today, INTERVAL 1 DAY);
-                SET @already_run = (SELECT 1 FROM `PlayersHistory` WHERE `SnapshotDate` = @today LIMIT 1);
-
-                -- Snapshot Players
-                INSERT INTO `PlayersHistory` (`PlayerId`, `SnapshotDate`, `AllianceId`, `ChangeAlliances`, `Population`, `ChangePopulation`)
-                SELECT p.`Id`, @today, p.`AllianceId`, IF(p.`AllianceId` <> IFNULL(ph_old.`AllianceId`, p.`AllianceId`), 1, 0), p.`Population`, (p.`Population` - IFNULL(ph_old.`Population`, p.`Population`))
-                FROM `Players` p
-                LEFT JOIN `PlayersHistory` ph_old ON ph_old.`PlayerId` = p.`Id` AND ph_old.`SnapshotDate` = @yesterday
-                WHERE @already_run IS NULL
-                ON DUPLICATE KEY UPDATE `AllianceId` = VALUES(`AllianceId`), `ChangeAlliances` = VALUES(`ChangeAlliances`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);
-
-                -- Snapshot Villages
-                INSERT INTO `VillagesHistory` (`VillagesId`, `MapId`, `PlayerId`, `SnapshotDate`, `Population`, `ChangePopulation`)
-                SELECT v.`Id`, v.`MapId`, v.`PlayerId`, @today, v.`Population`, (v.`Population` - IFNULL(vh_old.`Population`, v.`Population`))
-                FROM `Villages` v
-                LEFT JOIN `VillagesHistory` vh_old ON vh_old.`VillagesId` = v.`Id` AND vh_old.`SnapshotDate` = @yesterday
-                WHERE @already_run IS NULL
-                ON DUPLICATE KEY UPDATE `PlayerId` = VALUES(`PlayerId`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);
-
-                -- Snapshot Alliances
-                INSERT INTO `AlliancesHistory` (`AllianceId`, `SnapshotDate`, `PlayerCount`, `ChangePlayerCount`)
-                SELECT a.`Id`, @today, a.`PlayerCount`, (a.`PlayerCount` - IFNULL(ah_old.`PlayerCount`, a.`PlayerCount`))
-                FROM `Alliances` a
-                LEFT JOIN `AlliancesHistory` ah_old ON ah_old.`AllianceId` = a.`Id` AND ah_old.`SnapshotDate` = @yesterday
-                WHERE @already_run IS NULL
-                ON DUPLICATE KEY UPDATE `PlayerCount` = VALUES(`PlayerCount`), `ChangePlayerCount` = VALUES(`ChangePlayerCount`);
-            ";
-
             using var transaction = await connection.BeginTransactionAsync();
             try
             {
-                using (var processCmd = new MySqlCommand(processQueries, connection, transaction))
-                {
-                    processCmd.CommandTimeout = 300; // 5-minute threshold safety margin for large worlds
-                    await processCmd.ExecuteNonQueryAsync();
-                }
+                // A. Upsert Alliances (No modifications to deletion rules)
+                await ExecuteStepAsync(connection, transaction, databaseName, "Upsert alliances", $@"
+                    INSERT INTO `Alliances` (`Id`, `Name`, `PlayerCount`)
+                    SELECT `Id`, `Name`, `PlayerCount` FROM {stgAlliances}
+                    ON DUPLICATE KEY UPDATE `Name` = VALUES(`Name`), `PlayerCount` = VALUES(`PlayerCount`);");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Reset alliances missing from dump", $@"
+                    UPDATE `Alliances` a
+                    LEFT JOIN {stgAlliances} s ON a.`Id` = s.`Id`
+                    SET a.`PlayerCount` = 0
+                    WHERE s.`Id` IS NULL;");
+
+                // B. Upsert Players (Reset active entities to IsDeleted=0)
+                await ExecuteStepAsync(connection, transaction, databaseName, "Upsert players", $@"
+                    INSERT INTO `Players` (`Id`, `AllianceId`, `Name`, `Population`, `VillageCount`, `IsDeleted`)
+                    SELECT `Id`, `AllianceId`, `Name`, `Population`, `VillageCount`, 0 FROM {stgPlayers}
+                    ON DUPLICATE KEY UPDATE `AllianceId` = VALUES(`AllianceId`), `Name` = VALUES(`Name`),
+                                            `Population` = VALUES(`Population`), `VillageCount` = VALUES(`VillageCount`), `IsDeleted` = 0;");
+
+                // C. Auto soft-delete players missing from today's dump file
+                await ExecuteStepAsync(connection, transaction, databaseName, "Soft-delete missing players", $@"
+                    UPDATE `Players` p
+                    LEFT JOIN {stgPlayers} s ON p.`Id` = s.`Id`
+                    SET p.`IsDeleted` = 1
+                    WHERE s.`Id` IS NULL;");
+
+                // D. Upsert Villages: insert new ones, then only touch rows that actually changed
+                await ExecuteStepAsync(connection, transaction, databaseName, "Insert new villages", $@"
+                    INSERT INTO `Villages` (
+                        `Id`, `MapId`, `PlayerId`, `PreviousPlayerId`, `Name`, `X`, `Y`, `Tribe`,
+                        `Population`, `Region`, `IsCapital`, `IsCity`, `IsHarbor`, `VictoryPoints`, `IsDestroyed`
+                    )
+                    SELECT
+                        s.`Id`, s.`MapId`, s.`PlayerId`, s.`PreviousPlayerId`, s.`Name`, s.`X`, s.`Y`, s.`Tribe`,
+                        s.`Population`, s.`Region`, s.`IsCapital`, s.`IsCity`, s.`IsHarbor`, s.`VictoryPoints`, 0
+                    FROM {stgVillages} s
+                    LEFT JOIN `Villages` v ON v.`Id` = s.`Id`
+                    WHERE v.`Id` IS NULL;");
+
+                // Conquer tracking: keep the previous owner when the owner changed.
+                // Must run before the owner is overwritten by the next step.
+                await ExecuteStepAsync(connection, transaction, databaseName, "Track previous village owners", $@"
+                    UPDATE `Villages` v
+                    JOIN {stgVillages} s ON v.`Id` = s.`Id`
+                    SET v.`PreviousPlayerId` = v.`PlayerId`
+                    WHERE v.`PlayerId` <> s.`PlayerId`;");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Update changed villages", $@"
+                    UPDATE `Villages` v
+                    JOIN {stgVillages} s ON v.`Id` = s.`Id`
+                    SET v.`PlayerId` = s.`PlayerId`,
+                        v.`Name` = s.`Name`,
+                        v.`Population` = s.`Population`,
+                        v.`IsCapital` = s.`IsCapital`,
+                        v.`IsCity` = s.`IsCity`,
+                        v.`IsHarbor` = s.`IsHarbor`,
+                        v.`VictoryPoints` = s.`VictoryPoints`,
+                        v.`IsDestroyed` = 0
+                    WHERE v.`PlayerId` <> s.`PlayerId`
+                       OR v.`Name` COLLATE utf8mb4_bin <> s.`Name` COLLATE utf8mb4_bin
+                       OR v.`Population` <> s.`Population`
+                       OR v.`IsCapital` <> s.`IsCapital`
+                       OR v.`IsCity` <> s.`IsCity`
+                       OR v.`IsHarbor` <> s.`IsHarbor`
+                       OR v.`VictoryPoints` <> s.`VictoryPoints`
+                       OR v.`IsDestroyed` <> 0;");
+
+                // E. Auto soft-delete villages missing from today's dump file
+                await ExecuteStepAsync(connection, transaction, databaseName, "Soft-delete missing villages", $@"
+                    UPDATE `Villages` v
+                    LEFT JOIN {stgVillages} s ON v.`Id` = s.`Id`
+                    SET v.`IsDestroyed` = 1
+                    WHERE s.`Id` IS NULL;");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Prepare snapshot dates", @"
+                    SET @today = CURRENT_DATE();
+                    SET @yesterday = DATE_SUB(@today, INTERVAL 1 DAY);
+                    SET @already_run = (SELECT 1 FROM `PlayersHistory` WHERE `SnapshotDate` = @today LIMIT 1);");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Snapshot players", @"
+                    INSERT INTO `PlayersHistory` (`PlayerId`, `SnapshotDate`, `AllianceId`, `ChangeAlliances`, `Population`, `ChangePopulation`)
+                    SELECT p.`Id`, @today, p.`AllianceId`, IF(p.`AllianceId` <> IFNULL(ph_old.`AllianceId`, p.`AllianceId`), 1, 0), p.`Population`, (p.`Population` - IFNULL(ph_old.`Population`, p.`Population`))
+                    FROM `Players` p
+                    LEFT JOIN `PlayersHistory` ph_old ON ph_old.`PlayerId` = p.`Id` AND ph_old.`SnapshotDate` = @yesterday
+                    WHERE @already_run IS NULL
+                    ON DUPLICATE KEY UPDATE `AllianceId` = VALUES(`AllianceId`), `ChangeAlliances` = VALUES(`ChangeAlliances`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Snapshot villages", @"
+                    INSERT INTO `VillagesHistory` (`VillagesId`, `MapId`, `PlayerId`, `SnapshotDate`, `Population`, `ChangePopulation`)
+                    SELECT v.`Id`, v.`MapId`, v.`PlayerId`, @today, v.`Population`, (v.`Population` - IFNULL(vh_old.`Population`, v.`Population`))
+                    FROM `Villages` v
+                    LEFT JOIN `VillagesHistory` vh_old ON vh_old.`VillagesId` = v.`Id` AND vh_old.`SnapshotDate` = @yesterday
+                    WHERE @already_run IS NULL
+                    ON DUPLICATE KEY UPDATE `PlayerId` = VALUES(`PlayerId`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);");
+
+                await ExecuteStepAsync(connection, transaction, databaseName, "Snapshot alliances", @"
+                    INSERT INTO `AlliancesHistory` (`AllianceId`, `SnapshotDate`, `PlayerCount`, `ChangePlayerCount`)
+                    SELECT a.`Id`, @today, a.`PlayerCount`, (a.`PlayerCount` - IFNULL(ah_old.`PlayerCount`, a.`PlayerCount`))
+                    FROM `Alliances` a
+                    LEFT JOIN `AlliancesHistory` ah_old ON ah_old.`AllianceId` = a.`Id` AND ah_old.`SnapshotDate` = @yesterday
+                    WHERE @already_run IS NULL
+                    ON DUPLICATE KEY UPDATE `PlayerCount` = VALUES(`PlayerCount`), `ChangePlayerCount` = VALUES(`ChangePlayerCount`);");
 
                 await transaction.CommitAsync();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                Log.Error(ex, "An error occurred during the database {Database} update process.", databaseName);
                 try
                 {
                     await transaction.RollbackAsync();
@@ -192,6 +213,8 @@ namespace App
                 {
                     Log.Error(rollbackEx, "Rollback failed after the database {Database} update error. The connection may be broken.", databaseName);
                 }
+
+                throw;
             }
 
             var server = new Server()
@@ -222,6 +245,17 @@ namespace App
             }
             sw.Stop();
             return new Response(server, sw.Elapsed);
+        }
+
+        private static async Task ExecuteStepAsync(MySqlConnection connection, MySqlTransaction transaction, string databaseName, string stepName, string sql)
+        {
+            var sw = Stopwatch.StartNew();
+            using var command = new MySqlCommand(sql, connection, transaction)
+            {
+                CommandTimeout = 300, // 5-minute threshold per step
+            };
+            await command.ExecuteNonQueryAsync();
+            Log.Information("Database {Database}: step '{Step}' took {Elapsed}", databaseName, stepName, sw.Elapsed);
         }
 
         private async Task<MySqlConnection> CreateDatabaseIfNotExsits(string databaseName)

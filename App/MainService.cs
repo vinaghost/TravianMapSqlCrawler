@@ -167,13 +167,19 @@ namespace App
             using var semaphore = new SemaphoreSlim(10);
             var tasks = rawVillageRecords
                 .Where(x => x.RawVillages.Count > 0)
-                .Select(record => Task.Run(async () =>
+                .Select(record => Task.Run<Response?>(async () =>
                 {
                     await semaphore.WaitAsync();
                     try
                     {
                         var serverRecord = await updateRecordService.Update(record.ServerUrl, record.RawVillages);
                         return serverRecord;
+                    }
+                    catch (Exception ex)
+                    {
+                        // Left out of the results so a failed server is not stored as updated
+                        Log.Error(ex, "Error while updating database for server {Url}", record.ServerUrl);
+                        return null;
                     }
                     finally
                     {
@@ -185,7 +191,7 @@ namespace App
             var records = await Task.WhenAll(tasks);
             sw.Stop();
             Log.Information("Runtime for update map SQLs to database: {Minutes}m {Seconds}s", sw.ElapsedMilliseconds / 1000 / 60, (sw.ElapsedMilliseconds / 1000) % 60);
-            return records;
+            return [.. records.OfType<Response>()];
         }
 
         public record struct RawVillageRecord(string ServerUrl, List<RawVillage> RawVillages, TimeSpan ExecutionTime);
