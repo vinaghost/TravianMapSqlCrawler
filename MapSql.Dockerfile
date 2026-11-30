@@ -5,10 +5,10 @@ WORKDIR /source
 COPY App/App.csproj App/
 COPY App/packages.lock.json App/
 
-RUN dotnet restore App/App.csproj /p:RestorePackagesWithLockFile=true /p:PublishReadyToRun=true -a $TARGETARCH 
+RUN dotnet restore App/App.csproj /p:RestorePackagesWithLockFile=true -a $TARGETARCH 
 
 COPY App/ App/
-RUN dotnet publish App/App.csproj /p:PublishReadyToRun=true -a $TARGETARCH --self-contained --no-restore -c Release -o /app
+RUN dotnet publish App/App.csproj -a $TARGETARCH --no-restore -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled AS final
 WORKDIR /app

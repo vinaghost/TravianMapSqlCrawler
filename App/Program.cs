@@ -81,7 +81,7 @@ namespace App
             var singleServerGroups = serversGroupedByRegion.Where(x => x.Value.Count == 1).SelectMany(x => x.Value).ToList();
             var multiServerGroups = serversGroupedByRegion.Where(x => x.Value.Count > 1).ToDictionary(x => x.Key, x => x.Value);
 
-            var embeds = new List<object>();
+            var embeds = new List<DiscordEmbed>();
 
             embeds.AddRange(multiServerGroups
                 .OrderByDescending(x => x.Value.Count)
