@@ -19,11 +19,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Write setting file from environment variable
-        run: |
-          echo "${{ secrets.SETTINGS_FILE }}" | base64 -d > appsettings.Production.json
       - name: Run Docker container
+        env:
+          DATABASE_CONNECTION_STRING: ${{ secrets.DATABASE_CONNECTION_STRING }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
            docker run \
-             -v $(pwd)/appsettings.Production.json:/app/appsettings.Production.json \
-             ghcr.io/${{ github.repository_owner }}/map_sql:latest
+             ghcr.io/${{ github.repository_owner }}/map_sql:latest \
+             "$DATABASE_CONNECTION_STRING" "$DISCORD_WEBHOOK_URL"

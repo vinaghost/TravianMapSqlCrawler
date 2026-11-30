@@ -6,8 +6,6 @@ using App.Entities;
 
 using MySqlConnector;
 
-using Serilog;
-
 namespace App
 {
     public sealed record Response(Server Server, TimeSpan Runtime);
@@ -211,7 +209,7 @@ namespace App
                 }
                 catch (Exception rollbackEx)
                 {
-                    Log.Error(rollbackEx, "Rollback failed after the database {Database} update error. The connection may be broken.", databaseName);
+                    Log.Error($"Rollback failed after the database {databaseName} update error. The connection may be broken.", rollbackEx);
                 }
 
                 throw;
@@ -255,7 +253,7 @@ namespace App
                 CommandTimeout = 300, // 5-minute threshold per step
             };
             await command.ExecuteNonQueryAsync();
-            Log.Information("Database {Database}: step '{Step}' took {Elapsed}", databaseName, stepName, sw.Elapsed);
+            Log.Information($"Database {databaseName}: step '{stepName}' took {sw.Elapsed}");
         }
 
         private async Task<MySqlConnection> CreateDatabaseIfNotExsits(string databaseName)
