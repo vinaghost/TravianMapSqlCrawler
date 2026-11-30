@@ -13,6 +13,7 @@ namespace App
     public class UpdateRecordService(string connectionString)
     {
         private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
+        private static readonly TimeSpan SlowStepThreshold = TimeSpan.FromSeconds(10);
 
         public async Task<Response> Update(string databaseName, List<RawVillage> rawVillages)
         {
@@ -253,7 +254,10 @@ namespace App
                 CommandTimeout = 300, // 5-minute threshold per step
             };
             await command.ExecuteNonQueryAsync();
-            Log.Information($"Database {databaseName}: step '{stepName}' took {sw.Elapsed}");
+            if (sw.Elapsed >= SlowStepThreshold)
+            {
+                Log.Information($"Database {databaseName}: slow step '{stepName}' took {sw.Elapsed}");
+            }
         }
 
         private async Task<MySqlConnection> CreateDatabaseIfNotExsits(string databaseName)

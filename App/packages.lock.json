@@ -2,15 +2,6 @@
   "version": 1,
   "dependencies": {
     "net10.0": {
-      "ConsoleTables": {
-        "type": "Direct",
-        "requested": "[2.7.0, )",
-        "resolved": "2.7.0",
-        "contentHash": "6l6Si/7lMaXYHiIERdqdEMIiTjvCF29fObjAmTahsTpjSaMBUv1TMm7qmrOHL32Le3ipFqhph5sm8WOJjZG9Og==",
-        "dependencies": {
-          "Wcwidth": "1.0.0"
-        }
-      },
       "MySqlConnector": {
         "type": "Direct",
         "requested": "[3.0.0, )",
@@ -33,11 +24,6 @@
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15"
         }
-      },
-      "Wcwidth": {
-        "type": "Transitive",
-        "resolved": "1.0.0",
-        "contentHash": "aekut5BeF4c1Jr2qab3aXcttcgPEfPb2ok2L8911EIzn3RnDBYnUWgx/1OVlqrSXCdwAkBpNgYWXb6b5t4cBng=="
       }
     },
     "net10.0/linux-x64": {},

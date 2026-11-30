@@ -6,8 +6,6 @@ using System.Text.RegularExpressions;
 
 using App.Entities;
 
-using ConsoleTables;
-
 using MySqlConnector;
 
 using static App.DiscordWebhook;
@@ -50,30 +48,21 @@ namespace App
 
             var rawVillageRecords = await GetRawVillages(serverUrls);
 
-            ConsoleTable
-               .From(rawVillageRecords.Select(r => new { r.ServerUrl, r.ExecutionTime })
-                   .Append(new
-                   {
-                       ServerUrl = $"Total [{rawVillageRecords.Length}]",
-                       ExecutionTime = rawVillageRecords.Select(x => x.ExecutionTime).Aggregate(TimeSpan.Zero, (total, next) => total.Add(next)),
-                   }))
-               .Configure(o => o.NumberAlignment = Alignment.Right)
-               .Write(Format.Minimal);
+            ConsoleTable.Write(
+                ["ServerUrl", "ExecutionTime"],
+                rawVillageRecords
+                    .Select(r => new[] { r.ServerUrl, r.ExecutionTime.ToString() })
+                    .Append([$"Total [{rawVillageRecords.Length}]", rawVillageRecords.Select(x => x.ExecutionTime).Aggregate(TimeSpan.Zero, (total, next) => total.Add(next)).ToString()]));
 
             var serverRecords = await UpdateServerRecords(rawVillageRecords);
 
-            ConsoleTable
-               .From(serverRecords.OrderByDescending(x => x.Server.PlayerCount).Select(r => new { r.Server.Url, r.Server.VillageCount, r.Server.PlayerCount, r.Server.AllianceCount, r.Runtime })
-                   .Append(new
-                   {
-                       Url = $"Total [{serverRecords.Length}]",
-                       VillageCount = 0,
-                       PlayerCount = 0,
-                       AllianceCount = 0,
-                       Runtime = serverRecords.Select(x => x.Runtime).Aggregate(TimeSpan.Zero, (total, next) => total.Add(next)),
-                   }))
-               .Configure(o => o.NumberAlignment = Alignment.Right)
-               .Write(Format.Minimal);
+            ConsoleTable.Write(
+                ["Url", "VillageCount", "PlayerCount", "AllianceCount", "Runtime"],
+                serverRecords
+                    .OrderByDescending(x => x.Server.PlayerCount)
+                    .Select(r => new[] { r.Server.Url, r.Server.VillageCount.ToString(), r.Server.PlayerCount.ToString(), r.Server.AllianceCount.ToString(), r.Runtime.ToString() })
+                    .Append([$"Total [{serverRecords.Length}]", "0", "0", "0", serverRecords.Select(x => x.Runtime).Aggregate(TimeSpan.Zero, (total, next) => total.Add(next)).ToString()]),
+                1, 2, 3);
 
             var serversGroupedByRegion = serverRecords
                 .OrderByDescending(x => x.Server.PlayerCount)
