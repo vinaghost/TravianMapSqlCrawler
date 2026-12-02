@@ -30,6 +30,6 @@ jobs:
           DATABASE_CONNECTION_STRING: ${{ secrets.DATABASE_CONNECTION_STRING }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-           docker run \
+           docker run --network host \
              ghcr.io/${{ github.repository_owner }}/map_sql:latest \
              "$DATABASE_CONNECTION_STRING" "$DISCORD_WEBHOOK_URL"
