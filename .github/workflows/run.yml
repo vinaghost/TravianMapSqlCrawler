@@ -13,6 +13,12 @@ jobs:
       contents: read
       packages: read
     steps:
+      - name: Open SSH Tunnel to MariaDB
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DB_TUNNEL_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -f -N -L 3306:127.0.0.1:3306 -o StrictHostKeyChecking=no dbtunnel@${{ secrets.SERVER_IP }}
       - name: Login to Docker Hub
         uses: docker/login-action@v4
         with:
@@ -24,6 +30,6 @@ jobs:
           DATABASE_CONNECTION_STRING: ${{ secrets.DATABASE_CONNECTION_STRING }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-           docker run \
+           docker run --network host \
              ghcr.io/${{ github.repository_owner }}/map_sql:latest \
              "$DATABASE_CONNECTION_STRING" "$DISCORD_WEBHOOK_URL"
