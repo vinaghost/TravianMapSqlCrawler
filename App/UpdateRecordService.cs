@@ -184,13 +184,21 @@ namespace App
                     WHERE @already_run IS NULL
                     ON DUPLICATE KEY UPDATE `AllianceId` = VALUES(`AllianceId`), `ChangeAlliances` = VALUES(`ChangeAlliances`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);");
 
+                // Joined through Villages so the lookup uses the (VillagesId, SnapshotDate) unique index
+                // instead of scanning the whole history table by SnapshotDate.
+                await ExecuteStepAsync(connection, transaction, databaseName, "Clear today's village snapshot", @"
+                    DELETE vh
+                    FROM `Villages` v
+                    JOIN `VillagesHistory` vh ON vh.`VillagesId` = v.`Id` AND vh.`SnapshotDate` = @today
+                    WHERE @already_run IS NULL;");
+
                 await ExecuteStepAsync(connection, transaction, databaseName, "Snapshot villages", @"
                     INSERT INTO `VillagesHistory` (`VillagesId`, `MapId`, `PlayerId`, `SnapshotDate`, `Population`, `ChangePopulation`)
                     SELECT v.`Id`, v.`MapId`, v.`PlayerId`, @today, v.`Population`, (v.`Population` - IFNULL(vh_old.`Population`, v.`Population`))
                     FROM `Villages` v
                     LEFT JOIN `VillagesHistory` vh_old ON vh_old.`VillagesId` = v.`Id` AND vh_old.`SnapshotDate` = @yesterday
                     WHERE @already_run IS NULL
-                    ON DUPLICATE KEY UPDATE `PlayerId` = VALUES(`PlayerId`), `Population` = VALUES(`Population`), `ChangePopulation` = VALUES(`ChangePopulation`);");
+                      AND v.`IsDestroyed` = 0;");
 
                 await ExecuteStepAsync(connection, transaction, databaseName, "Snapshot alliances", @"
                     INSERT INTO `AlliancesHistory` (`AllianceId`, `SnapshotDate`, `PlayerCount`, `ChangePlayerCount`)
